@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import crypto from "crypto";
 import { otpStore, type CommitteeMember } from "@/lib/auth-store";
+import { clientIp, consume, originAllowed, readSmallJson } from "@/lib/guards";
 
 // Hardcoded committee whitelist
 const COMMITTEE_WHITELIST: CommitteeMember[] = [
@@ -24,7 +25,7 @@ function normalizePhone(phone: string): string {
 }
 
 function generateOtp(): string {
-  return Math.floor(100000 + Math.random() * 900000).toString();
+  return crypto.randomInt(100000, 1000000).toString();
 }
 
 function hashOtp(otp: string): string {
@@ -70,9 +71,13 @@ export function findMember(phone: string): CommitteeMember | undefined {
 
 export async function POST(request: Request) {
   try {
-    const { phone } = await request.json();
+    if (!originAllowed(request.headers)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
 
-    if (!phone) {
+    const phone = (await readSmallJson(request))?.phone;
+
+    if (typeof phone !== "string" || !phone) {
       return NextResponse.json({ error: "Phone number is required" }, { status: 400 });
     }
 
@@ -98,6 +103,43 @@ export async function POST(request: Request) {
       );
     }
 
+    // Without an SMS key the code is echoed to the caller. That is for local
+    // development only: in production it would hand anyone a committee login.
+    const smsConfigured = !!process.env.AFRICAS_TALKING_API_KEY;
+    if (!smsConfigured && process.env.NODE_ENV === "production") {
+      return NextResponse.json(
+        { error: "SMS sign-in is not available. Please contact an organizer." },
+        { status: 503 },
+      );
+    }
+
+    // Counted only for listed numbers: rejected requests send nothing.
+    const HOUR = 60 * 60 * 1000;
+    const ip = clientIp(request.headers);
+    const allowed = consume([
+      { key: `otp:ip:${ip}`, max: 6, windowMs: HOUR / 4 },
+      // Tight per source; looser per phone so one stranger cannot use it all up.
+      { key: `otp:phone:${normalized}:${ip}`, max: 3, windowMs: HOUR / 4 },
+      { key: `otp:phone:${normalized}`, max: 10, windowMs: HOUR },
+      { key: "otp:global:hour", max: 30, windowMs: HOUR },
+      { key: "otp:global:day", max: 100, windowMs: 24 * HOUR },
+    ]);
+    if (!allowed) {
+      // A live code was already texted: let the member go on and enter it.
+      const pending = otpStore.get(normalized);
+      if (pending && pending.expiresAt > Date.now()) {
+        return NextResponse.json({
+          success: true,
+          message: "A code was already sent. Enter the latest SMS.",
+          memberName: member.name,
+        });
+      }
+      return NextResponse.json(
+        { error: "Too many code requests. Please wait and try again." },
+        { status: 429 },
+      );
+    }
+
     // Generate OTP and store
     const otp = generateOtp();
     const otpHash = hashOtp(otp);
@@ -112,12 +154,11 @@ export async function POST(request: Request) {
     );
 
     if (!sent) {
+      otpStore.delete(normalized);
       return NextResponse.json({ error: "Failed to send SMS. Please try again." }, { status: 500 });
     }
 
     console.log(`[OTP] Sent to ${member.name} (${normalized})`);
-
-    const smsConfigured = !!process.env.AFRICAS_TALKING_API_KEY;
 
     return NextResponse.json({
       success: true,

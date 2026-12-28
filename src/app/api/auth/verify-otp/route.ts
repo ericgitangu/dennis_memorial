@@ -2,6 +2,10 @@ import { NextResponse } from "next/server";
 import crypto from "crypto";
 import { otpStore, sessionStore } from "@/lib/auth-store";
 import { findMember } from "@/app/api/auth/send-otp/route";
+import { clientIp, consume } from "@/lib/guards";
+
+const MAX_GUESSES_PER_CODE = 10;
+const MAX_GUESSES_PER_IP = 5;
 
 function hashOtp(otp: string): string {
   return crypto.createHash("sha256").update(otp).digest("hex");
@@ -43,7 +47,16 @@ export async function POST(request: Request) {
       );
     }
 
+    // Nothing is counted unless a code is pending, so junk cannot lock anyone
+    // out. The per-IP cap is below the per-code cap: one source cannot burn it.
+    const ipKey = `verify:ip:${clientIp(request.headers)}`;
+    if (!consume([{ key: ipKey, max: MAX_GUESSES_PER_IP, windowMs: 15 * 60 * 1000 }])) {
+      return NextResponse.json({ error: "Too many attempts. Please wait." }, { status: 429 });
+    }
+
     if (stored.otpHash !== otpHash) {
+      stored.attempts = (stored.attempts ?? 0) + 1;
+      if (stored.attempts >= MAX_GUESSES_PER_CODE) otpStore.delete(normalized);
       return NextResponse.json({ error: "Invalid verification code." }, { status: 401 });
     }
 
