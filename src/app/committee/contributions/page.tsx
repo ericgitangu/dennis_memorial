@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
+import { useRouter } from "next/navigation";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -38,6 +39,7 @@ const confirmedTotal = contribData.records
 const allTotal = contribData.records.reduce((sum, r) => sum + r.amount, 0);
 
 export default function ContributionsPage() {
+  const router = useRouter();
   const [phone, setPhone] = useState("+254");
   const [amount, setAmount] = useState("");
   const [name, setName] = useState("");
@@ -88,6 +90,12 @@ export default function ContributionsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ phone, amount: Number(amount), name: name || undefined }),
       });
+      // The cookie can outlive the server-side session (e.g. after a redeploy).
+      if (res.status === 401) {
+        toast.error("Please sign in again.");
+        router.push("/auth");
+        return;
+      }
       const data = await res.json();
       if (data.success) {
         toast.success(data.message || "Check your phone for the M-Pesa prompt");

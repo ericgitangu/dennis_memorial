@@ -14,6 +14,8 @@ interface OtpEntry {
   otpHash: string;
   expiresAt: number;
   verified: boolean;
+  /** Wrong guesses against this code. */
+  attempts?: number;
 }
 
 interface SessionEntry {

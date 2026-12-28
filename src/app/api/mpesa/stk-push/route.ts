@@ -1,13 +1,38 @@
+import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
+import { sessionStore } from "@/lib/auth-store";
+import { consume, originAllowed, readSmallJson } from "@/lib/guards";
 import { initiateStkPush } from "@/lib/mpesa";
 import { createServerClient } from "@/lib/supabase";
 
 export async function POST(request: Request) {
   try {
-    const { phone, amount, name } = await request.json();
+    // The only caller is the committee contributions page. An STK push prompts
+    // an arbitrary phone, so it needs a signed-in member.
+    const token = (await cookies()).get("committee_session")?.value;
+    const session = token ? sessionStore.get(token) : undefined;
+    if (!session || session.expiresAt < Date.now()) {
+      return NextResponse.json({ error: "Please sign in again." }, { status: 401 });
+    }
+    if (!originAllowed(request.headers)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
 
-    if (!phone || !amount || amount < 1) {
+    const body = await readSmallJson(request);
+    const phone = body?.phone;
+    const amount = body?.amount;
+    const name = typeof body?.name === "string" ? body.name.slice(0, 100) : null;
+
+    if (typeof phone !== "string" || !phone || typeof amount !== "number" || !(amount >= 1 && amount <= 150_000)) {
       return NextResponse.json({ error: "Invalid phone or amount" }, { status: 400 });
+    }
+
+    const allowed = consume([
+      { key: `stk:member:${session.phone}`, max: 5, windowMs: 10 * 60 * 1000 },
+      { key: "stk:global", max: 30, windowMs: 60 * 60 * 1000 },
+    ]);
+    if (!allowed) {
+      return NextResponse.json({ error: "Too many payment requests. Please wait." }, { status: 429 });
     }
 
     const supabase = createServerClient();
